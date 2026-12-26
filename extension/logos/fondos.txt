@@ -1,0 +1,8 @@
+# Color de fondo de cada mosaico: nombre del logo = color
+youtube = #0f0f0f
+netflix = #170a0b
+primevideo = #0b2239
+disney = #0a2836
+crunchyroll = #17110f
+appletv = #1c1d20
+applemusic = #2b0f18

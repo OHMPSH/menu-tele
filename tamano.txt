@@ -1,0 +1,6 @@
+# Tamaño de las páginas en la tele, en porcentaje. Se aplica al volver a abrir Tele.
+# En la pantalla táctil siempre es 100.
+general = 200
+
+# Un servicio puede llevar el suyo, con el nombre que tiene en servicios.txt:
+# Netflix = 175

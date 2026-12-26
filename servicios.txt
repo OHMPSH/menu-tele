@@ -1,0 +1,9 @@
+# Un servicio por línea: Nombre | https://dirección
+# Para quitar uno, borra su línea. Guarda y vuelve a abrir Tele.
+YouTube | https://www.youtube.com/
+Netflix | https://www.netflix.com/
+Prime Video | https://www.primevideo.com/
+Disney+ | https://www.disneyplus.com/
+Crunchyroll | https://www.crunchyroll.com/
+Apple TV | https://tv.apple.com/
+Apple Music | https://music.apple.com/

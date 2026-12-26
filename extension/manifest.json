@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Tele",
+  "version": "4.0",
+  "version_name": "4.0",
+  "description": "Menú de streaming y botón Cerrar.",
+  "permissions": ["nativeMessaging", "storage"],
+  "background": { "service_worker": "app.js" },
+  "content_scripts": [{ "matches": ["https://*/*"], "js": ["pagina.js", "foco.js"], "css": ["pagina.css"],
+    "run_at": "document_start", "all_frames": true }],
+  "commands": {
+    "cerrar": {
+      "suggested_key": { "default": "Alt+C" },
+      "description": "Cerrar el servicio y volver al menú"
+    }
+  }
+}

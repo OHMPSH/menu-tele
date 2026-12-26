@@ -1,0 +1,17 @@
+# Sesiones, cookies e historial: nunca se suben
+perfil*/
+
+# Registros y archivos que se generan solos
+*.log
+*.png
+*.nuevo
+__pycache__/
+extension/datos.json
+
+# Logos de los servicios: son marcas de sus dueños
+extension/logos/*
+!extension/logos/fondos.txt
+
+# Tu marca personal en el menú (opcional)
+marca.txt
+extension/marca.png
