@@ -64,7 +64,7 @@ function caja(e) {
   return r;
 }
 
-// La parte que dejan ver los contenedores; un carrusel que se desplaza no la recorta
+// Si los contenedores dejan ver el elemento. Lo que se alcanza desplazando una fila o la página sí cuenta.
 function recorte(e, r) {
   let { left, top, right, bottom } = r;
   for (let p = padre(e); p && p !== document.body && p !== document.documentElement; p = padre(p)) {
@@ -72,15 +72,49 @@ function recorte(e, r) {
     if (s.position === 'fixed') break;
     if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
     const q = p.getBoundingClientRect();
-    if (!/auto|scroll/.test(s.overflowX) && s.overflowX !== 'visible') { left = Math.max(left, q.left); right = Math.min(right, q.right); }
-    if (!/auto|scroll/.test(s.overflowY) && s.overflowY !== 'visible') { top = Math.max(top, q.top); bottom = Math.min(bottom, q.bottom); }
+    if (seDesplaza(p, s, 'X')) { left = q.left; right = q.right; } else if (s.overflowX !== 'visible') { left = Math.max(left, q.left); right = Math.min(right, q.right); }
+    if (seDesplaza(p, s, 'Y')) { top = q.top; bottom = q.bottom; } else if (s.overflowY !== 'visible') { top = Math.max(top, q.top); bottom = Math.min(bottom, q.bottom); }
   }
-  return (right - left) * (bottom - top) > r.width * r.height * 0.5 && right > left && bottom > top;
+  return right - left > Math.min(r.width, innerWidth) * 0.6 && bottom - top > Math.min(r.height, innerHeight) * 0.5;
+}
+
+const seDesplaza = (p, s, eje) => /auto|scroll/.test(s[`overflow${eje}`]) &&
+  (eje === 'X' ? p.scrollWidth > p.clientWidth + 4 : p.scrollHeight > p.clientHeight + 4);
+
+// La fila que se desplaza de lado, o la página que se desplaza hacia abajo
+function desplazable(e, eje) {
+  for (let p = padre(e); p && p !== document.body && p !== document.documentElement; p = padre(p)) {
+    const s = getComputedStyle(p);
+    if (seDesplaza(p, s, eje)) return p;
+    if (s.position === 'fixed') break;
+  }
+  return eje === 'X' ? null : document.scrollingElement;
+}
+
+// Barras que no se mueven con la página (encabezado, menú lateral, avisos): son una zona aparte
+function barra(e) {
+  for (let p = e; p && p !== document.body && p !== document.documentElement; p = padre(p)) {
+    if (!/fixed|sticky/.test(getComputedStyle(p).position)) continue;
+    const r = p.getBoundingClientRect();
+    if (r.width * r.height < innerWidth * innerHeight * 0.45) return p;
+  }
+  return null;
+}
+
+// Lo que queda libre entre la barra de arriba y la de abajo
+function libre(lista) {
+  let arriba = 0, abajo = innerHeight;
+  for (const b of new Set(lista.map(c => c.barra).filter(Boolean))) {
+    const r = b.getBoundingClientRect();
+    if (r.width < innerWidth * 0.6 || r.height > innerHeight * 0.4) continue;
+    if (r.top <= 4) arriba = Math.max(arriba, r.bottom); else if (r.bottom >= innerHeight - 4) abajo = Math.min(abajo, r.top);
+  }
+  return { arriba, abajo };
 }
 
 function tapado(e, r) {
+  if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) return false; // se verá al desplazar
   const x = (Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2, y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2;
-  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false; // fuera de la vista: no se sabe
   let arriba = document.elementsFromPoint(x, y).find(n => n !== capa && n !== marco && n !== aviso);
   for (let raiz; arriba && (raiz = arriba.localName.includes('-') ? chrome.dom.openOrClosedShadowRoot(arriba) : arriba.shadowRoot);) {
     const dentro = raiz.elementFromPoint(x, y);
@@ -88,6 +122,7 @@ function tapado(e, r) {
     arriba = dentro;
   }
   if (!arriba || contiene(e, arriba) || contiene(arriba, e)) return false;
+  if (!barra(e) && barra(arriba)) return false; // lo cubre una barra: basta con desplazar
   // Una capa propia de la misma tarjeta (vista previa, sombra) no estorba
   const tarjeta = padre(padre(e) || e);
   return !(tarjeta && contiene(tarjeta, arriba) && tarjeta.getBoundingClientRect().height < r.height * 3);
@@ -104,11 +139,13 @@ function candidatos(dentro) {
       vistos.add(e);
       if (!e.matches(PROPIO) && e.querySelector(PULSABLE)) continue; // un contenedor, no un botón
       const r = caja(e);
-      if (r.width < 12 || r.height < 12 || r.bottom < -innerHeight || r.top > innerHeight * 2.5) continue;
+      if (r.width < 12 || r.height < 12 || r.bottom < -innerHeight * 3 || r.top > innerHeight * 4) continue;
       if (r.width > innerWidth * 0.95 && r.height > innerHeight * 0.8 && e.localName !== 'iframe') continue; // fondos
       if (e.localName === 'iframe' && !(grande(r) && mismoSitio(e.src))) continue;
       if (!e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !recorte(e, r) || tapado(e, r)) continue;
-      lista.push({ e, r });
+      const b = barra(e);
+      if (b && (r.top < 0 && r.bottom < r.height * 0.8 || r.top > innerHeight - 8 || r.right < 8 || r.left > innerWidth - 8)) continue; // escondido afuera de su barra
+      lista.push({ e, r, barra: b });
     }
   }
   return juntar(lista);
@@ -146,61 +183,104 @@ function juntar(lista) {
 }
 
 // ---- Moverse ----
-function mejor(lista, desde, [dx, dy]) {
+let zona = null;                 // lo que dejan libre las barras: el marco no las pisa
+let ultimo = null;               // última tarjeta elegida fuera de las barras
+const recordado = new WeakMap(); // fila: última tarjeta elegida en ella
+
+function mejor(lista, desde, [dx, dy], cualquierFila = false) {
   let elegido = null, menor = Infinity;
   for (const c of lista) {
     if (c.e === actual) continue;
     const r = c.r;
     const cx = (r.left + r.right) / 2 - (desde.left + desde.right) / 2, cy = (r.top + r.bottom) / 2 - (desde.top + desde.bottom) / 2;
     const avance = dx ? cx * dx : cy * dy;
-    if (avance < 4) continue;
+    if (avance < 4 || dy && (r.right < 8 || r.left > innerWidth - 8)) continue; // arriba y abajo, solo lo que está a la vista de ancho
     const hueco = Math.max(0, dx > 0 ? r.left - desde.right : dx ? desde.left - r.right : dy > 0 ? r.top - desde.bottom : desde.top - r.bottom);
-    const lado = dx ? Math.max(0, r.top - desde.bottom, desde.top - r.bottom) : Math.max(0, r.left - desde.right, desde.left - r.right);
-    if (dx) {
-      const comun = Math.min(r.bottom, desde.bottom) - Math.max(r.top, desde.top);
-      if (comun < Math.min(r.height, desde.bottom - desde.top) * 0.25) continue; // a los lados, solo la misma fila
-    } else if (Math.min(r.bottom, desde.bottom) - Math.max(r.top, desde.top) > Math.min(r.height, desde.bottom - desde.top) * 0.5) continue;
-    const puntos = hueco + lado * 2 + (dx ? Math.abs(cy) : Math.abs(cx)) * 0.25 + (hueco ? 0 : avance * 0.3);
+    const lado = dx ? 0 : Math.max(0, r.left - desde.right, desde.left - r.right);
+    const comun = Math.min(r.bottom, desde.bottom) - Math.max(r.top, desde.top), bajo = Math.min(r.height, desde.bottom - desde.top);
+    if (dx ? !cualquierFila && comun < bajo * 0.25 : comun > bajo * 0.5) continue; // a los lados, solo la misma fila; arriba y abajo, solo otra
+    if (cualquierFila && (hueco === 0 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth)) continue;
+    const puntos = hueco + lado * 2 + (dx ? Math.abs(cy) : Math.abs(cx)) * (cualquierFila ? 1 : 0.25) + (hueco ? 0 : avance * 0.3);
     if (puntos < menor) { menor = puntos; elegido = c; }
   }
   return elegido;
 }
 
 function elegir(e, mover = true) {
+  soltarFoco();
   actual = e;
   if (e.localName === 'iframe') {
     quitar(marco);
     e.focus();
     return;
   }
+  if (!barra(e)) {
+    ultimo = e;
+    const fila = desplazable(e, 'X');
+    if (fila) recordado.set(fila, e);
+  }
   // Un campo de texto solo se activa con OK, para que las flechas no se queden adentro
   if (!esCampo(e)) e.focus({ preventScroll: true });
-  if (mover) {
-    const r = caja(e);
-    if (r.top < innerHeight * 0.15 || r.bottom > innerHeight * 0.9 || r.left < 0 || r.right > innerWidth) {
-      e.scrollIntoView({ block: r.height > innerHeight * 0.7 ? 'start' : 'center', inline: 'nearest', behavior: 'instant' });
-    }
-  }
+  if (mover) acercar(e);
+  zona = barra(e) || document.fullscreenElement ? { arriba: 0, abajo: innerHeight } : libre(barras());
+  resaltarFoco(e);
   encima(marco);
   dibujar();
+  const fin = performance.now() + 350; // sigue el crecimiento y el desplazamiento
+  const seguir = () => { if (actual === e) { dibujar(); if (performance.now() < fin) requestAnimationFrame(seguir); } };
+  requestAnimationFrame(seguir);
 }
+
+// Desplaza lo justo para que se vea completo entre las barras
+function acercar(e) {
+  if (barra(e)) return;
+  const fila = desplazable(e, 'X');
+  if (fila) {
+    const r = caja(e), q = fila.getBoundingClientRect(), izquierda = Math.max(0, q.left), derecha = Math.min(innerWidth, q.right);
+    if (r.left < izquierda || r.right > derecha) e.scrollIntoView({ block: 'nearest', inline: r.width > (derecha - izquierda) * 0.8 ? 'center' : r.left < izquierda ? 'end' : 'start', behavior: 'instant' });
+  }
+  const r = caja(e), { arriba, abajo } = libre(barras());
+  if (r.top >= arriba + 14 && r.bottom <= abajo - 14) return;
+  const alto = abajo - arriba;
+  const meta = r.height > alto - 28 ? arriba + 14 : arriba + (alto - r.height) / 2;
+  desplazable(e, 'Y').scrollBy({ top: r.top - meta, behavior: 'instant' });
+}
+
+// Barras a la vista en las orillas de arriba y de abajo
+function barras() {
+  return [[0.5, 3], [0.1, 3], [0.9, 3], [0.5, innerHeight - 3], [0.1, innerHeight - 3]].map(([x, y]) => {
+    const e = document.elementsFromPoint(innerWidth * x, y).find(n => n !== capa && n !== marco && n !== aviso);
+    return { barra: e && barra(e) };
+  });
+}
+
+// La tarjeta crece un poco si hay lugar; el marco es una línea fina
+function resaltarFoco(e) {
+  const r = caja(e);
+  if (grande(r) && !barra(e) && r.height < innerHeight * 0.75) e.setAttribute('data-tele-foco', 'crece'); else e.setAttribute('data-tele-foco', '');
+  let radio = 0;
+  for (let n = e, i = 0; n && i < 4 && !radio; n = n.firstElementChild, i++) radio = parseFloat(getComputedStyle(n).borderTopLeftRadius) || 0;
+  marco.style.setProperty('border-radius', `${Math.min(radio || 8, r.height / 2) + 3}px`, 'important');
+}
+function soltarFoco() { actual?.removeAttribute('data-tele-foco'); }
 
 function dibujar() {
   if (!actual) return;
   const r = caja(actual);
   if (!actual.isConnected || !r.width || !actual.checkVisibility({ visibilityProperty: true })) return perder();
   lugar = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-  const m = 4;
-  const x = Math.max(0, r.left - m), y = Math.max(0, r.top - m);
+  const m = 3;
+  const x = Math.max(1, r.left - m), y = Math.max(zona.arriba + 1, r.top - m);
   const poner = (nombre, valor) => marco.style.setProperty(nombre, `${valor}px`, 'important');
   poner('left', x);
   poner('top', y);
-  poner('width', Math.min(innerWidth, r.right + m) - x);
-  poner('height', Math.min(innerHeight, r.bottom + m) - y);
+  poner('width', Math.min(innerWidth - 1, r.right + m) - x);
+  poner('height', Math.max(0, Math.min(zona.abajo - 1, r.bottom + m) - y));
 }
 
 // La página cambió lo elegido: se toma lo que quedó en su lugar
 function perder() {
+  soltarFoco();
   actual = null;
   quitar(marco);
   if (enVideo() || !lugar || location.href !== direccion) return;
@@ -210,44 +290,116 @@ function perder() {
 }
 
 let ocupado = false;
+const pausa = ms => new Promise(r => setTimeout(r, ms));
+
 async function mover(tecla) {
   if (ocupado) return;
   ocupado = true;
   try {
     const paso = FLECHA[tecla];
     if (actual && !actual.isConnected) perder();
-    const zona = reproductor();
-    const dentro = zona && (document.fullscreenElement || !actual || contiene(zona, actual)) ? zona : null;
-    let lista = candidatos(dentro && document.fullscreenElement ? dentro : undefined);
-    if (!actual && !lugar) return primero(lista);
+    if (document.fullscreenElement) { // solo los controles del video
+      const c = lugar && mejor(candidatos(document.fullscreenElement), actual ? caja(actual) : lugar, paso);
+      if (c) elegir(c.e, false);
+      return;
+    }
+    if (!actual && !lugar) return primero();
     if (actual) lugar = caja(actual);
-    let c = mejor(lista, lugar, paso);
-    if (!c && dentro && document.fullscreenElement) return;
-    if (c && paso[0] && flechaDeCarrusel(c.e)) { // pasa a la siguiente parte del carrusel
-      const antes = lugar;
-      c.e.click();
-      await new Promise(r => setTimeout(r, 900));
-      lista = candidatos().filter(o => !flechaDeCarrusel(o.e));
-      const orilla = paso[0] > 0 ? 0 : innerWidth;
-      const fila = lista.filter(o => o.r.left >= 0 && o.r.right <= innerWidth && Math.min(o.r.bottom, antes.bottom) - Math.max(o.r.top, antes.top) > o.r.height * 0.5)
-        .sort((a, b) => Math.abs(a.r.left - orilla) - Math.abs(b.r.left - orilla));
-      c = fila[0];
-    }
-    if (!c && paso[1]) { // más abajo o arriba aún no hay nada: se desplaza y se vuelve a buscar
-      const antes = scrollY;
-      scrollBy({ top: paso[1] * innerHeight * 0.6, behavior: 'instant' });
-      await new Promise(r => setTimeout(r, 350));
-      const corrido = scrollY - antes;
-      if (corrido) {
-        lugar = { left: lugar.left, right: lugar.right, top: lugar.top - corrido, bottom: lugar.bottom - corrido };
-        c = mejor(candidatos(), lugar, paso);
-      }
-    }
-    if (c) elegir(c.e);
+    const e = await (actual && barra(actual) ? desdeBarra(paso) : paso[0] ? enFila(paso) : entreFilas(paso));
+    if (e) elegir(e);
     else if (!principal) chrome.runtime.sendMessage({ sube: tecla });
   } finally {
     ocupado = false;
   }
+}
+
+// Arriba y abajo: la fila más cercana de la página, aunque no se vea. Las barras, solo cuando ya no hay filas
+async function entreFilas(paso) {
+  const pagina = actual?.isConnected ? desplazable(actual, 'Y') : document.scrollingElement;
+  let lista, quieta = 0;
+  for (let vuelta = 0; vuelta < 10 && quieta < 2; vuelta++) {
+    lista = candidatos();
+    const c = mejor(lista.filter(c => !c.barra), lugar, paso);
+    if (c) return enSuFila(c.e, lista);
+    const antes = pagina.scrollTop;
+    pagina.scrollBy({ top: paso[1] * innerHeight * 0.7, behavior: 'instant' });
+    if (vuelta === 0 && pagina.scrollTop === antes) break; // ya estaba en la orilla
+    await pausa(300); // la página puede cargar o volver a crear filas
+    const corrido = pagina.scrollTop - antes;
+    quieta = Math.abs(corrido) < 2 ? quieta + 1 : 0;
+    lugar = actual?.isConnected ? caja(actual) : { left: lugar.left, right: lugar.right, top: lugar.top - corrido, bottom: lugar.bottom - corrido };
+  }
+  if (paso[1] < 0 && pagina.scrollTop > 2) return null; // la barra de arriba, solo desde el principio de la página
+  return mejor(lista.filter(c => c.barra && esAncha(c.barra)), lugar, paso)?.e;
+}
+
+const esAncha = b => { const r = b.getBoundingClientRect(); return r.width > r.height; };
+
+// Al entrar a una fila que se desplaza, regresa a la tarjeta donde se quedó
+function enSuFila(e, lista) {
+  const fila = desplazable(e, 'X'), antes = fila && recordado.get(fila);
+  if (!antes?.isConnected || contiene(fila, actual) || !contiene(fila, antes) || !lista.some(c => c.e === antes)) return e;
+  const r = caja(antes);
+  return r.left >= -4 && r.right <= innerWidth + 4 ? antes : e;
+}
+
+// A los lados: la siguiente de la fila; si no está cargada o a la vista, se mueve el carrusel
+async function enFila(paso) {
+  const fila = actual?.isConnected ? desplazable(actual, 'X') : null;
+  let lista = candidatos().filter(c => !c.barra);
+  if (fila) {
+    const propias = l => l.filter(c => contiene(fila, c.e));
+    let c = mejor(propias(lista), lugar, paso);
+    if (c) return c.e;
+    const antes = fila.scrollLeft;
+    fila.scrollBy({ left: paso[0] * fila.clientWidth * 0.8, behavior: 'instant' });
+    await pausa(450);
+    if (Math.abs(fila.scrollLeft - antes) > 2) {
+      if (actual?.isConnected) lugar = caja(actual);
+      c = mejor(propias(candidatos()), lugar, paso);
+      if (c) return c.e;
+    }
+  }
+  const c = mejor(lista.filter(c => !flechaDeCarrusel(c.e) && (!fila || !contiene(fila, c.e))), lugar, paso);
+  const flecha = mejor(lista.filter(c => flechaDeCarrusel(c.e)), lugar, paso);
+  const visible = r => Math.min(r.right, innerWidth) - Math.max(r.left, 0) > r.width * 0.9;
+  if (c && (!flecha || visible(c.r))) return c.e;
+  if (flecha) {
+    const antes = lugar, previa = actual;
+    flecha.e.click();
+    await pausa(900);
+    lista = candidatos().filter(o => !o.barra && !flechaDeCarrusel(o.e) && visible(o.r) &&
+      Math.min(o.r.bottom, antes.bottom) - Math.max(o.r.top, antes.top) > Math.min(o.r.height, antes.bottom - antes.top) * 0.5);
+    // La que sigue de donde estaba o, si esa ya no existe, la primera de la nueva parte
+    if (previa?.isConnected && caja(previa).width) {
+      const sigue = mejor(lista, caja(previa), paso);
+      if (sigue) return sigue.e;
+    }
+    const orden = lista.filter(o => o.e !== previa).sort((a, b) => (a.r.left - b.r.left) * paso[0]);
+    if (orden[0]) return orden[0].e;
+  }
+  if (c) return c.e;
+  // Ya no hay más: el menú lateral, si está de ese lado
+  const lateral = mejor(candidatos().filter(c => c.barra && !esAncha(c.barra)), lugar, paso)?.e;
+  // En una lista o un menú que no comparte renglón con lo de al lado: lo más cercano a la vista
+  return lateral || (fila ? null : mejor(lista.filter(c => !flechaDeCarrusel(c.e)), lugar, paso, true)?.e);
+}
+
+// En una barra: primero lo suyo; al salir, la tarjeta donde estaba
+function desdeBarra(paso) {
+  const propia = barra(actual), lista = candidatos();
+  const dentro = mejor(lista.filter(c => c.barra === propia), lugar, paso);
+  if (dentro) return dentro.e;
+  if (paso[0] && esAncha(propia)) return null;
+  const { arriba, abajo } = libre(lista);
+  const otras = lista.filter(c => c.barra !== propia && (c.barra ? esAncha(c.barra) === !!paso[1] : c.r.bottom > arriba + 8 && c.r.top < abajo - 8));
+  const c = mejor(otras, paso[1] ? lugar : { ...lugar, top: 0, bottom: innerHeight }, paso);
+  if (c?.barra) return c.e;
+  if (ultimo?.isConnected && lista.some(o => o.e === ultimo)) {
+    const r = caja(ultimo);
+    if (paso[0] ? (r.left - lugar.left) * paso[0] > 0 : paso[1] > 0 === lugar.top < innerHeight / 2) return ultimo;
+  }
+  return c?.e;
 }
 
 function flechaDeCarrusel(e) {
@@ -379,6 +531,8 @@ addEventListener('keydown', tecla, true);
 // ---- Cambios de página ----
 function empezar() {
   tocado = false;
+  soltarFoco();
+  ultimo = null;
   actual = null;
   lugar = null;
   quitar(marco);
@@ -406,11 +560,11 @@ function revisar() {
   if (actual) dibujar();
   const zona = reproductor();
   if (zona) {
-    if (actual && !tocado && !contiene(zona, actual)) { actual = null; quitar(marco); } // empezó el video de la página recién abierta
+    if (actual && !tocado && !contiene(zona, actual)) { soltarFoco(); actual = null; quitar(marco); } // empezó el video de la página recién abierta
     const saltar = botonSaltar(zona);
     if (saltar && actual !== saltar && Date.now() - usado > 1500) return elegir(saltar, false);
     if (actual && contiene(zona, actual) && actual !== saltar) {
-      if (Date.now() - usado > 6000) { actual.blur(); actual = null; quitar(marco); } else despertar(zona);
+      if (Date.now() - usado > 6000) { soltarFoco(); actual.blur(); actual = null; quitar(marco); } else despertar(zona);
     }
     if (!actual) buscando = 0;
   } else if (!actual && !lugar && Date.now() < buscando && !esCampo(enfocado()) && document.readyState !== 'loading' &&
@@ -423,10 +577,12 @@ function ponerModo(activo, avisar) {
   if (app !== activo) {
     app = activo;
     clearInterval(ponerModo.reloj);
+    if (principal) if (app) ocultar(); else mostrar();
     if (app) {
       empezar();
       ponerModo.reloj = setInterval(revisar, 400);
     } else {
+      soltarFoco();
       actual = null;
       quitar(marco);
     }

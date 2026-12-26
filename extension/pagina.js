@@ -10,14 +10,23 @@ const capa = document.createElement('div');
 capa.popover = 'manual'; // queda encima incluso del video a pantalla completa
 capa.id = 'tele-capa';
 
+// Las transiciones entre páginas quedan por encima de la capa: ahí lo esconde este atributo
+const sinPuntero = si => document.documentElement?.toggleAttribute('data-tele-sin-puntero', si);
+if (principal) sinPuntero(true); // hasta que se mueva
+
+const tapada = () => capa.isConnected && capa.matches(':popover-open');
+
 function ocultar() {
   if (!document.documentElement) return;
+  sinPuntero(true);
   if (!capa.isConnected) document.documentElement.append(capa);
   if (capa.matches(':popover-open')) capa.hidePopover(); // si algo se abrió después, vuelve a quedar arriba
   capa.showPopover();
 }
 
-function mostrar() {
+function mostrar(clic) {
+  if (app && !clic) return ocultar(); // con las flechas no se ve; un clic de un ratón de verdad sí lo muestra
+  sinPuntero(false);
   if (capa.isConnected && capa.matches(':popover-open')) capa.hidePopover();
   clearTimeout(reloj);
   if (espera) reloj = setTimeout(ocultar, espera);
@@ -25,7 +34,10 @@ function mostrar() {
 
 function moverse(e) {
   if (e.type === 'mousemove' && !e.movementX && !e.movementY) return; // no se movió: cambió la página
-  if (principal) return mostrar();
+  if (principal) {
+    if (!app || e.type === 'mousedown' || !tapada()) mostrar(true);
+    return;
+  }
   if (e.timeStamp - avisado < 500) return;
   avisado = e.timeStamp;
   chrome.runtime.sendMessage({ movio: true });
@@ -42,7 +54,9 @@ function videoALaVista() {
 }
 
 chrome.runtime.onMessage.addListener((m, _, responder) => {
-  if (m === 'movio' || m === 'mostrar') {
+  if (m === 'movio') {
+    if (!app || !tapada()) mostrar(true);
+  } else if (m === 'mostrar') {
     mostrar();
   } else if (m === 'pausar') {
     const video = videoALaVista();

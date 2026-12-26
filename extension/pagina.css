@@ -6,9 +6,12 @@
 #tele-capa::backdrop { display: none !important; }
 #tele-marco, #tele-aviso { all: initial !important; position: fixed !important; pointer-events: none !important; display: none !important; }
 #tele-marco:popover-open {
-  display: block !important; box-sizing: border-box !important; border: 4px solid #fff !important; border-radius: 10px !important;
-  box-shadow: 0 0 0 3px #111, inset 0 0 0 2px #111, 0 0 22px 4px rgb(255 255 255 / .45) !important;
+  display: block !important; box-sizing: border-box !important; border: 1.5px solid rgb(255 255 255 / .78) !important;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / .4), inset 0 0 0 1px rgb(0 0 0 / .25), 0 6px 18px rgb(0 0 0 / .45) !important;
 }
+[data-tele-foco] { outline: none !important; box-shadow: none !important; }
+[data-tele-foco=crece] { scale: 1.03 !important; transition: scale .18s cubic-bezier(.2, .7, .2, 1) !important; }
+@media (prefers-reduced-motion: reduce) { [data-tele-foco=crece] { transition: none !important; } }
 #tele-aviso:popover-open {
   display: block !important; left: 50% !important; bottom: 8vh !important; translate: -50% !important; padding: .6em 1.1em !important;
   border-radius: 99px !important; background: rgb(24 26 30 / .95) !important; color: #f5f5f7 !important;
@@ -18,3 +21,4 @@
 html[data-tele-grande] *:not(#tele-capa) {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M2 2v24l6.5-6 4.5 10 4.5-2-4.5-9.5H22z' fill='%23fff' stroke='%23111' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E") 2 2, auto !important;
 }
+html[data-tele-sin-puntero], html[data-tele-sin-puntero] *:not(#tele-capa) { cursor: none !important; }

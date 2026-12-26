@@ -11,6 +11,7 @@ Todo está hecho con Python y una extensión local de Chromium. No abre puertos 
 - Donde las flechas no alcancen, el rojo o el amarillo cambian a un puntero. Cada servicio recuerda el modo que usaste.
 - Return va un paso atrás, Exit o el botón azul vuelven al menú y el verde abre el teclado en pantalla.
 - Play, pausa, adelantar y retroceder controlan el video.
+- Se cierra sola tras 30 minutos sin video, música ni uso, y una tecla del control la vuelve a abrir si la tele sigue en esa entrada.
 - Tus sesiones se guardan solo en tu equipo, en la carpeta `perfil`, que Git ignora. **No la compartas ni la subas.**
 
 ## Requisitos
@@ -18,7 +19,7 @@ Todo está hecho con Python y una extensión local de Chromium. No abre puertos 
 Raspberry Pi OS con escritorio (labwc) y una tele con HDMI-CEC. En Samsung se llama Anynet+. Se probó en Raspberry Pi OS basado en Debian 13.
 
 ```bash
-sudo apt install chromium python3-gi gir1.2-gtk-3.0 libgtk-layer-shell0 squeekboard swayidle fonts-nunito-sans
+sudo apt install chromium python3-gi gir1.2-gtk-3.0 libgtk-layer-shell0 squeekboard fonts-nunito-sans
 ```
 
 ## Instalar
@@ -29,7 +30,7 @@ Descarga este repositorio en la carpeta que quieras y, dentro de ella, ejecuta:
 bash instalar.sh
 ```
 
-Crea un acceso en el menú de aplicaciones y un servicio de tu usuario que vigila la tele. Si mueves la carpeta, vuelve a ejecutarlo.
+Crea un acceso en el menú de aplicaciones y un servicio de tu usuario que vigila la tele. Si mueves la carpeta o descargas una versión nueva, cierra Tele y vuelve a ejecutarlo.
 
 ## Configurar
 
@@ -37,7 +38,7 @@ Crea un acceso en el menú de aplicaciones y un servicio de tu usuario que vigil
 | --- | --- |
 | `servicios.txt` | Los servicios del menú: `Nombre \| https://dirección` |
 | `tamano.txt` | El tamaño de las páginas en la tele |
-| `vigilante.conf` | La salida HDMI, las esperas para abrir y cerrar, y el control remoto |
+| `vigilante.conf` | La salida HDMI, las esperas para abrir y cerrar, el cierre por falta de uso (`sin_uso`) y el control remoto |
 
 Si tienes otra pantalla conectada, escribe su nombre en `ignorar`, dentro de `vigilante.conf`. Para ver los nombres y lo que avisa la tele durante dos minutos, sin abrir ni cerrar nada:
 

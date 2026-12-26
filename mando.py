@@ -121,6 +121,13 @@ class Escritorio(apuntar.Wayland):
         self.pedir(self.puntero, 4)
         self.sincronizar()
 
+    def apartar(self):
+        """Deja el puntero en la esquina de abajo a la derecha, donde no se ve. Al volver a usarlo sale del centro."""
+        self.pedir(self.puntero, 1, struct.pack("IIIII", self.hora(), 9999, 9999, 10000, 10000))
+        self.pedir(self.puntero, 4)
+        self.sincronizar()
+        self.x = self.y = 0.5
+
     def clic(self):
         self.mover(0, 0)
         for estado in (1, 0):
@@ -144,6 +151,7 @@ class Mando:
         self.escritorio = None
         self.visita = None    # modo del servicio abierto; None en el menú
         self.puntero = True
+        self.apartado = False  # si el puntero está en la esquina
         self.tecla = None     # la que sigue oprimida
         self.desde = self.ultima = self.paso = 0
 
@@ -197,6 +205,11 @@ class Mando:
         if not self.escritorio.tele_enfrente():
             self.soltar()
             return
+        if self.puntero and self.visita is not None:
+            self.apartado = False
+        elif not self.apartado:
+            self.escritorio.apartar()
+            self.apartado = True
         if codigo in FLECHAS:
             if self.moviendo():
                 self.avanzar()
@@ -259,3 +272,4 @@ class Mando:
         if self.escritorio:
             self.escritorio.cerrar()
             self.escritorio = None
+            self.apartado = False
