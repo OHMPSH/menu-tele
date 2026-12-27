@@ -98,6 +98,7 @@ async function volver() {
     const [activa] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (!activa || (await menus()).includes(activa.id)) return;
     const preguntar = m => chrome.tabs.sendMessage(activa.id, m, { frameId: 0 }).catch(() => null);
+    if (await chrome.tabs.sendMessage(activa.id, 'atrasVideo').catch(() => false)) return; // cerró un menú o los controles
     const antes = await preguntar('atras');
     if (antes?.completa) return;
     await chrome.tabs.goBack(activa.id);

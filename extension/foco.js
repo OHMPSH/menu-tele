@@ -6,7 +6,6 @@ const PULSABLE = 'a[href],button,input,textarea,select,summary,[role=button],[ro
   '[tabindex]:not([tabindex="-1"]),[contenteditable=true]';
 const PROPIO = PULSABLE.split(',[tabindex]')[0] + ',iframe,[contenteditable=true]';
 const EMERGENTE = 'dialog:modal,[aria-modal=true],tp-yt-iron-dropdown';
-const SALTAR = /\b(saltar|omitir|skip)\b/i;
 let app = false;            // si este modo está activo aquí
 let actual = null;          // elemento elegido
 let lugar = null;           // dónde estaba, por si la página lo quita
@@ -14,7 +13,7 @@ let usado = 0;              // última tecla
 let direccion = location.href;
 let tocado = false;         // si ya se usó una tecla en esta página
 const dejado = new Map();   // página: enlace que se abrió, para regresar a él
-let buscando = 0;           // hasta cuándo se busca el primer elemento de una página nueva
+let buscando = 0;           // desde cuándo se busca el primer elemento de una página nueva; 0 = ya no
 
 const marco = document.createElement('div');
 marco.popover = 'manual';
@@ -94,11 +93,22 @@ function desplazable(e, eje) {
 // Barras que no se mueven con la página (encabezado, menú lateral, avisos): son una zona aparte
 function barra(e) {
   for (let p = e; p && p !== document.body && p !== document.documentElement; p = padre(p)) {
-    if (!/fixed|sticky/.test(getComputedStyle(p).position)) continue;
+    if (!/fixed|sticky/.test(getComputedStyle(p).position)) {
+      if (!p.matches('nav,aside,[role=navigation]')) continue;
+      const q = p.getBoundingClientRect(); // un menú lateral a todo lo alto, aunque no esté fijo
+      if (q.height > innerHeight * 0.8 && q.width < innerWidth * 0.35 && q.left < 8) return p;
+      continue;
+    }
     const r = p.getBoundingClientRect();
     if (r.width * r.height < innerWidth * innerHeight * 0.45) return p;
   }
   return null;
+}
+
+// Un menú lateral largo se desplaza por dentro
+function ruedaDeBarra(e, b) {
+  const p = desplazable(e, 'Y');
+  return p !== document.scrollingElement && contiene(b, p) ? p : null;
 }
 
 // Lo que queda libre entre la barra de arriba y la de abajo
@@ -112,43 +122,75 @@ function libre(lista) {
   return { arriba, abajo };
 }
 
-function tapado(e, r) {
-  if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) return false; // se verá al desplazar
-  const x = (Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2, y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2;
+// Lo que está más arriba en ese punto, aunque sea parte de un componente
+function masArriba(x, y) {
   let arriba = document.elementsFromPoint(x, y).find(n => n !== capa && n !== marco && n !== aviso);
   for (let raiz; arriba && (raiz = arriba.localName.includes('-') ? chrome.dom.openOrClosedShadowRoot(arriba) : arriba.shadowRoot);) {
     const dentro = raiz.elementFromPoint(x, y);
     if (!dentro || dentro === arriba) break;
     arriba = dentro;
   }
+  return arriba;
+}
+
+function tapado(e, r) {
+  if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) return false; // se verá al desplazar
+  const x = (Math.max(0, r.left) + Math.min(innerWidth, r.right)) / 2, y = (Math.max(0, r.top) + Math.min(innerHeight, r.bottom)) / 2;
+  const arriba = masArriba(x, y);
   if (!arriba || contiene(e, arriba) || contiene(arriba, e)) return false;
   if (!barra(e) && barra(arriba)) return false; // lo cubre una barra: basta con desplazar
+  // Páginas que se desplazan por dentro: un reproductor o aviso encimado, que no es ventana, también se esquiva desplazando
+  const pagina = desplazable(e, 'Y');
+  if (pagina !== document.scrollingElement && !contiene(pagina, arriba)) {
+    let encima = arriba;
+    for (let p = padre(encima); p && !contiene(p, pagina); p = padre(p)) encima = p;
+    const q = encima.getBoundingClientRect();
+    if (q.width * q.height < innerWidth * innerHeight * 0.45) return false;
+  }
   // Una capa propia de la misma tarjeta (vista previa, sombra) no estorba
   const tarjeta = padre(padre(e) || e);
   return !(tarjeta && contiene(tarjeta, arriba) && tarjeta.getBoundingClientRect().height < r.height * 3);
 }
 
+const parecidos = (a, b) => Math.abs(a.width - b.width) < b.width * 0.2 && Math.abs(a.height - b.height) < b.height * 0.25;
 const grande = r => r.width > innerWidth * 0.1 && r.height > innerHeight * 0.14;
+
+// Algunas portadas llevan encima un enlace transparente que solo se pinta al pasar el puntero: cuenta si la portada se ve
+function seVe(e, r) {
+  const todo = { visibilityProperty: true, opacityProperty: true };
+  if (e.checkVisibility(todo)) return true;
+  if (!e.matches('a[href]') || !grande(r) || !e.checkVisibility({ visibilityProperty: true })) return false;
+  for (let p = padre(e), i = 0; p?.checkVisibility && i < 3; p = padre(p), i++) {
+    const q = p.getBoundingClientRect();
+    if (q.width > r.width * 1.2 || q.height > r.height * 1.6) return false;
+    if (p.checkVisibility(todo)) return [...p.querySelectorAll('img')].some(i => i.checkVisibility(todo) && parecidos(i.getBoundingClientRect(), r));
+  }
+  return false;
+}
 
 function candidatos(dentro) {
   const lista = [], vistos = new Set();
   const limite = dentro || [...document.querySelectorAll(EMERGENTE)].filter(e => e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && caja(e).height > 20).pop() || document;
   for (const raiz of raices(limite)) {
-    for (const e of raiz.querySelectorAll(PULSABLE + (principal ? ',iframe' : ''))) {
+    for (const e of raiz.querySelectorAll(PULSABLE + (principal ? ',iframe' : '') + (FILAS && ',' + FILAS))) {
       if (vistos.has(e) || e.disabled || e.getAttribute('aria-disabled') === 'true' || e.getAttribute('role') === 'slider' || e.type === 'range') continue;
       vistos.add(e);
-      if (!e.matches(PROPIO) && e.querySelector(PULSABLE)) continue; // un contenedor, no un botón
+      if (FILAS && !e.matches(FILAS) && e.closest(FILAS)) continue; // el renglón completo es la parada
+      if (!e.matches(PROPIO) && !(FILAS && e.matches(FILAS)) && e.querySelector(PULSABLE)) continue; // un contenedor, no un botón
       const r = caja(e);
       if (r.width < 12 || r.height < 12 || r.bottom < -innerHeight * 3 || r.top > innerHeight * 4) continue;
       if (r.width > innerWidth * 0.95 && r.height > innerHeight * 0.8 && e.localName !== 'iframe') continue; // fondos
       if (e.localName === 'iframe' && !(grande(r) && mismoSitio(e.src))) continue;
-      if (!e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !recorte(e, r) || tapado(e, r)) continue;
-      const b = barra(e);
-      if (b && (r.top < 0 && r.bottom < r.height * 0.8 || r.top > innerHeight - 8 || r.right < 8 || r.left > innerWidth - 8)) continue; // escondido afuera de su barra
+      if (!seVe(e, r) || !recorte(e, r)) continue;
+      const b = barra(e), q = b && ruedaDeBarra(e, b)?.getBoundingClientRect();
+      const porRodar = q && (r.bottom > q.bottom + 2 || r.top < q.top - 2); // en un menú que se desplaza, más abajo o más arriba
+      if (!porRodar && tapado(e, r)) continue;
+      if (b && !porRodar && (r.top < 0 && r.bottom < r.height * 0.8 || r.top > innerHeight - 8 || r.right < 8 || r.left > innerWidth - 8)) continue; // escondido afuera de su barra
       lista.push({ e, r, barra: b });
     }
   }
-  return juntar(lista);
+  const juntas = juntar(lista);
+  return dentro ? juntas : utiles(juntas);
 }
 
 function mismoSitio(url) {
@@ -168,6 +210,7 @@ function juntar(lista) {
     for (let p = padre(tarjeta); p && p !== document.body; p = padre(p)) {
       const r = p.getBoundingClientRect();
       if (r.width * r.height > c.r.width * c.r.height * 5 || r.height > innerHeight * 1.2) break;
+      if (lista.some(o => o !== c && parecidos(o.r, c.r) && contiene(p, o.e) && !contiene(o.e, c.e) && !contiene(c.e, o.e))) break; // otra tarjeta igual, como los perfiles
       if (enlaces.some(o => o !== c && !fuera.has(o) && contiene(p, o.e) && o.e.href !== c.e.href)) break;
       tarjeta = p;
     }
@@ -185,6 +228,7 @@ function juntar(lista) {
 // ---- Moverse ----
 let zona = null;                 // lo que dejan libre las barras: el marco no las pisa
 let ultimo = null;               // última tarjeta elegida fuera de las barras
+let regreso = null;              // de dónde se vino al subir o bajar, para volver ahí con la flecha contraria
 const recordado = new WeakMap(); // fila: última tarjeta elegida en ella
 
 function mejor(lista, desde, [dx, dy], cualquierFila = false) {
@@ -233,7 +277,13 @@ function elegir(e, mover = true) {
 
 // Desplaza lo justo para que se vea completo entre las barras
 function acercar(e) {
-  if (barra(e)) return;
+  const b = barra(e), menu = b && ruedaDeBarra(e, b);
+  if (menu) {
+    const r = caja(e), q = menu.getBoundingClientRect();
+    if (r.top < q.top + 6) menu.scrollBy({ top: r.top - q.top - q.height * 0.4, behavior: 'instant' });
+    else if (r.bottom > q.bottom - 6) menu.scrollBy({ top: r.bottom - q.top - q.height * 0.6, behavior: 'instant' });
+  }
+  if (b) return;
   const fila = desplazable(e, 'X');
   if (fila) {
     const r = caja(e), q = fila.getBoundingClientRect(), izquierda = Math.max(0, q.left), derecha = Math.min(innerWidth, q.right);
@@ -256,13 +306,18 @@ function barras() {
 
 // La tarjeta crece un poco si hay lugar; el marco es una línea fina
 function resaltarFoco(e) {
+  if (e.getRootNode() !== document) e.style.setProperty('outline', 'none', 'important'); // dentro de un componente no llega pagina.css
   const r = caja(e);
   if (grande(r) && !barra(e) && r.height < innerHeight * 0.75) e.setAttribute('data-tele-foco', 'crece'); else e.setAttribute('data-tele-foco', '');
   let radio = 0;
   for (let n = e, i = 0; n && i < 4 && !radio; n = n.firstElementChild, i++) radio = parseFloat(getComputedStyle(n).borderTopLeftRadius) || 0;
   marco.style.setProperty('border-radius', `${Math.min(radio || 8, r.height / 2) + 3}px`, 'important');
 }
-function soltarFoco() { actual?.removeAttribute('data-tele-foco'); }
+function soltarFoco() {
+  if (!actual) return;
+  actual.removeAttribute('data-tele-foco');
+  actual.style.removeProperty('outline');
+}
 
 function dibujar() {
   if (!actual) return;
@@ -283,9 +338,11 @@ function perder() {
   soltarFoco();
   actual = null;
   quitar(marco);
-  if (enVideo() || !lugar || location.href !== direccion) return;
+  if (!lugar || location.href !== direccion) return;
+  if (!tocado && dejado.has(location.href) && Date.now() - buscando < 3000) return; // se está cerrando una ficha: va a la tarjeta de donde se abrió
   const x = (lugar.left + lugar.right) / 2, y = (lugar.top + lugar.bottom) / 2;
-  const c = candidatos().find(c => c.r.left <= x && c.r.right >= x && c.r.top <= y && c.r.bottom >= y);
+  const zona = reproductor();
+  const c = (zona ? botonesDeVideo(zona) : candidatos()).find(c => c.r.left <= x && c.r.right >= x && c.r.top <= y && c.r.bottom >= y);
   if (c && c.e.localName !== 'iframe') elegir(c.e, false);
 }
 
@@ -303,9 +360,21 @@ async function mover(tecla) {
       if (c) elegir(c.e, false);
       return;
     }
-    if (!actual && !lugar) return primero();
+    if (!actual && !lugar) {
+      primero();
+      if (!actual || !grande(caja(actual)) && !enGrupo({ r: caja(actual) }, candidatos())) return;
+    }
     if (actual) lugar = caja(actual);
-    const e = await (actual && barra(actual) ? desdeBarra(paso) : paso[0] ? enFila(paso) : entreFilas(paso));
+    const antes = actual;
+    const vuelta = paso[1] && regreso?.a === actual && regreso.dy === -paso[1] && regreso.de.isConnected &&
+      candidatos().some(c => c.e === regreso.de) ? regreso.de : null;
+    const e = vuelta || await (actual && barra(actual) ? desdeBarra(paso) : paso[0] ? enFila(paso) : entreFilas(paso));
+    // En una lista de canciones, a la derecha están los controles de lo que suena, sin bajar por toda la lista
+    if (!e && paso[0] > 0 && FILAS && actual?.matches(FILAS) && !barra(actual)) {
+      const suena = candidatos().find(c => c.barra && /^\W*(pausar?|pause|reproducir|play)\W*$/i.test(nombreDe(c.e)));
+      if (suena) return elegir(suena.e);
+    }
+    regreso = paso[1] && e && antes ? { de: antes, a: e, dy: paso[1] } : null;
     if (e) elegir(e);
     else if (!principal) chrome.runtime.sendMessage({ sube: tecla });
   } finally {
@@ -361,34 +430,113 @@ async function enFila(paso) {
     }
   }
   const c = mejor(lista.filter(c => !flechaDeCarrusel(c.e) && (!fila || !contiene(fila, c.e))), lugar, paso);
-  const flecha = mejor(lista.filter(c => flechaDeCarrusel(c.e)), lugar, paso);
   const visible = r => Math.min(r.right, innerWidth) - Math.max(r.left, 0) > r.width * 0.9;
-  if (c && (!flecha || visible(c.r))) return c.e;
-  if (flecha) {
-    const antes = lugar, previa = actual;
-    flecha.e.click();
-    await pausa(900);
-    lista = candidatos().filter(o => !o.barra && !flechaDeCarrusel(o.e) && visible(o.r) &&
-      Math.min(o.r.bottom, antes.bottom) - Math.max(o.r.top, antes.top) > Math.min(o.r.height, antes.bottom - antes.top) * 0.5);
-    // La que sigue de donde estaba o, si esa ya no existe, la primera de la nueva parte
-    if (previa?.isConnected && caja(previa).width) {
-      const sigue = mejor(lista, caja(previa), paso);
-      if (sigue) return sigue.e;
-    }
-    const orden = lista.filter(o => o.e !== previa).sort((a, b) => (a.r.left - b.r.left) * paso[0]);
-    if (orden[0]) return orden[0].e;
-  }
+  if (c && visible(c.r)) return c.e;
+  const nueva = await avanzarCarrusel(paso, lista, visible);
+  if (nueva) return nueva;
   if (c) return c.e;
   // Ya no hay más: el menú lateral, si está de ese lado
   const lateral = mejor(candidatos().filter(c => c.barra && !esAncha(c.barra)), lugar, paso)?.e;
   // En una lista o un menú que no comparte renglón con lo de al lado: lo más cercano a la vista
-  return lateral || (fila ? null : mejor(lista.filter(c => !flechaDeCarrusel(c.e)), lugar, paso, true)?.e);
+  return lateral || (fila || !enLista(lista) ? null : mejor(lista.filter(c => !flechaDeCarrusel(c.e)), lugar, paso, true)?.e);
+}
+
+// En la orilla de un carrusel: lo mueve como lo haría su propio botón y toma la primera tarjeta nueva
+async function avanzarCarrusel(paso, lista, visible) {
+  const previa = actual?.isConnected ? actual : null, antes = lugar;
+  let boton = previa && flechaDeFila(previa, paso);
+  if (previa && !boton) { // algunas páginas crean sus flechas al pasar el puntero
+    const fila = filas(previa)[0];
+    if (!fila) return null;
+    const r = caja(previa), datos = { bubbles: true, composed: true, view: window, clientX: (r.left + r.right) / 2, clientY: (r.top + r.bottom) / 2 };
+    fila.dispatchEvent(new PointerEvent('pointerover', { ...datos, pointerType: 'mouse' }));
+    fila.dispatchEvent(new MouseEvent('mouseover', datos));
+    await pausa(200);
+    boton = previa.isConnected && flechaDeFila(previa, paso);
+  }
+  boton ||= mejor(lista.filter(c => flechaDeCarrusel(c.e)), lugar, paso)?.e;
+  const zonas = previa ? filas(previa) : [];
+  const enBanda = r => Math.min(r.bottom, antes.bottom) - Math.max(r.top, antes.top) > Math.min(r.height, antes.bottom - antes.top) * 0.5;
+  const tarjetas = () => candidatos().filter(o => !o.barra && !flechaDeCarrusel(o.e) && o.e !== boton && enBanda(o.r) && parecidos(o.r, { width: antes.right - antes.left, height: antes.bottom - antes.top }));
+  const muestra = tarjetas().map(c => c.e);
+  const posicion = () => muestra.map(e => e.isConnected ? caja(e).left : 1e5);
+  const igual = (a, b) => a.every((x, i) => Math.abs(x - b[i]) < 4);
+  const quieto = posicion();
+  if (boton) boton.click();
+  else {
+    // Sin botón: la fila puede moverse por código aunque no tenga barra de desplazamiento
+    const fila = zonas.find(p => getComputedStyle(p).overflowX === 'hidden' && p.scrollWidth > p.clientWidth + 4);
+    if (!fila) return null;
+    fila.scrollBy({ left: paso[0] * fila.clientWidth * 0.8, behavior: 'instant' });
+  }
+  // Espera a que empiece y a que termine de moverse
+  let anterior = quieto, iguales = 0;
+  for (let i = 0; i < 25; i++) {
+    await pausa(100);
+    const ahora = posicion();
+    iguales = igual(ahora, anterior) ? iguales + 1 : 0;
+    anterior = ahora;
+    if (igual(ahora, quieto) ? i >= 8 : iguales >= 2) break;
+  }
+  if (igual(anterior, quieto)) return null; // no se movió: es el final
+  const nuevas = tarjetas().filter(o => visible(o.r) && o.e !== previa);
+  // La que sigue de donde estaba o, si esa ya no existe, la primera de la nueva parte
+  if (previa?.isConnected && caja(previa).width) {
+    const sigue = mejor(nuevas, caja(previa), paso);
+    if (sigue) return sigue.e;
+    if (visible(caja(previa))) return null; // era la última y sigue a la vista
+  }
+  return nuevas.sort((a, b) => (a.r.left - b.r.left) * paso[0])[0]?.e;
+}
+
+// Los contenedores de una tarjeta que miden como un solo renglón
+function filas(e) {
+  const alto = caja(e).height, lista = [];
+  for (let p = padre(e); p && p !== document.body; p = padre(p)) {
+    const r = p.getBoundingClientRect();
+    if (r.height > alto * 2.2) break;
+    if (r.width > caja(e).width * 1.8) lista.push(p);
+  }
+  return lista;
+}
+
+// El botón que mueve esa fila hacia ese lado, aunque la página lo esconda mientras no haya puntero
+function flechaDeFila(e, [dx]) {
+  const r = caja(e);
+  for (const fila of filas(e)) {
+    const f = fila.getBoundingClientRect();
+    for (const raiz of raices(fila)) {
+      for (const b of raiz.querySelectorAll('button,[role=button],[class*=handle i],[class*=arrow i],[class*=paddle i]')) {
+        if (b.disabled || b.getAttribute('aria-disabled') === 'true' || b.closest('a[href]') || b.querySelector('a[href],img,video') || b.textContent.trim().length > 2) continue;
+        const q = b.getBoundingClientRect(), nombre = `${b.className} ${b.dataset.testid || ''} ${b.dataset.uia || ''} ${b.dataset.automationId || ''} ${b.getAttribute('aria-label') || ''}`;
+        if (q.width > innerWidth * 0.12) continue;
+        const siguiente = /next|right|siguiente|derecha/i.test(nombre), previo = /prev|left|anterior|izquierda/i.test(nombre);
+        const centro = (q.left + q.right) / 2;
+        // Sin nombre claro: un botón en la orilla de la fila, a la altura de las tarjetas
+        const orilla = q.height > r.height * 0.4 && q.bottom > r.top && q.top < r.bottom &&
+          (dx > 0 ? centro > Math.min(f.right, innerWidth) - innerWidth * 0.1 : centro < Math.max(f.left, 0) + innerWidth * 0.1);
+        if (siguiente !== previo ? siguiente === dx > 0 : orilla) return b;
+      }
+    }
+  }
+  return null;
+}
+
+// Si lo elegido es un renglón de una lista vertical, como un menú. Una fila de perfiles o un botón suelto no lo es
+function enLista(lista) {
+  // Con otra igual a su lado es una fila, aunque haya más filas debajo
+  if (lista.some(({ e, r }) => e !== actual && Math.min(r.bottom, lugar.bottom) - Math.max(r.top, lugar.top) > r.height * 0.7 &&
+    parecidos(r, { width: lugar.right - lugar.left, height: lugar.bottom - lugar.top }))) return false;
+  return lista.some(({ e, r }) => e !== actual && Math.abs(r.left - lugar.left) < 8 &&
+    Math.abs(r.height - (lugar.bottom - lugar.top)) < r.height * 0.5 &&
+    Math.max(r.top - lugar.bottom, lugar.top - r.bottom) < r.height * 2.5);
 }
 
 // En una barra: primero lo suyo; al salir, la tarjeta donde estaba
 function desdeBarra(paso) {
   const propia = barra(actual), lista = candidatos();
-  const dentro = mejor(lista.filter(c => c.barra === propia), lugar, paso);
+  const suyas = lista.filter(c => c.barra === propia), menu = ruedaDeBarra(actual, propia);
+  const dentro = menu && mejor(suyas.filter(c => contiene(menu, c.e)), lugar, paso) || mejor(suyas, lugar, paso);
   if (dentro) return dentro.e;
   if (paso[0] && esAncha(propia)) return null;
   const { arriba, abajo } = libre(lista);
@@ -411,75 +559,23 @@ function flechaDeCarrusel(e) {
 
 const anuncio = e => /aclk|doubleclick|googleadservices/.test(e.href || '') || !!e.closest('ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,#masthead-ad');
 
-function primero(lista = candidatos(), soloGrande = false) {
-  // Un anuncio nunca queda elegido de entrada
-  const visibles = lista.filter(c => c.r.top >= 0 && c.r.top < innerHeight * 0.9 && c.r.left >= 0 && !anuncio(c.e));
-  const anterior = !tocado && dejado.get(location.href);
-  let c = anterior && lista.find(c => c.e.href === anterior) || visibles.filter(c => grande(c.r) && c.e.localName !== 'iframe').sort((a, b) => a.r.top - b.r.top || a.r.left - b.r.left)[0] ||
-    visibles.find(c => c.e.localName === 'iframe');
-  if (!c && !soloGrande) c = visibles.sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height)[0];
-  if (c) elegir(c.e, false);
-  return !!c;
-}
+// Fila de tres o más iguales, como los perfiles, aunque sean chicos
+const enGrupo = (c, lista) => c.r.height > innerHeight * 0.1 && lista.filter(o => parecidos(o.r, c.r) && Math.abs(o.r.top - c.r.top) < c.r.height * 0.3).length > 2;
 
-// ---- Reproductor ----
-function reproductor() {
-  const video = videoALaVista();
-  if (!video) return null;
-  if (document.fullscreenElement) return document.fullscreenElement;
-  const v = video.getBoundingClientRect();
-  let zona = video;
-  for (let p = padre(video); p && p !== document.body; p = padre(p)) {
-    const r = p.getBoundingClientRect();
-    if (r.height > v.height * 1.4 || r.width > v.width * 1.9) break; // un video vertical o cuadrado deja franjas a los lados
-    zona = p;
-  }
-  return zona;
-}
-const enVideo = () => !actual && !!videoALaVista();
+let provisional = false; // lo elegido al abrir puede cambiar por algo mejor que tarde en cargar
 
-// Los reproductores muestran sus controles cuando se mueve el puntero sobre ellos
-function despertar(zona) {
-  const r = zona.getBoundingClientRect();
-  const video = videoALaVista() || zona;
-  const datos = { bubbles: true, composed: true, clientX: r.left + r.width / 2 + Math.random() * 9, clientY: r.top + r.height * 0.6, view: window };
-  const mover = (e, bubbles) => {
-    e.dispatchEvent(new PointerEvent('pointermove', { ...datos, bubbles, pointerType: 'mouse' }));
-    e.dispatchEvent(new MouseEvent('mousemove', { ...datos, bubbles }));
-  };
-  mover(video, true);
-  for (let p = padre(video); p && contiene(zona, p); p = padre(p)) mover(p, false);
-}
-
-function botonSaltar(zona) {
-  for (const raiz of raices(zona)) {
-    for (const e of raiz.querySelectorAll('button,[role=button],a[href]')) {
-      const texto = `${e.getAttribute('aria-label') || ''} ${e.textContent.slice(0, 60)}`;
-      if (!SALTAR.test(texto) && !/skip-ad|ad-skip/.test(e.className)) continue;
-      const r = caja(e);
-      if (r.width > 20 && r.height > 12 && r.bottom > 0 && r.top < innerHeight &&
-        e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !e.disabled) return e;
-    }
-  }
-  return null;
-}
-
-async function controles(tecla) {
-  const zona = reproductor();
-  despertar(zona);
-  await new Promise(r => setTimeout(r, 250));
-  const saltar = botonSaltar(zona);
-  if (saltar) return elegir(saltar, false);
-  const z = document.fullscreenElement ? { left: 0, right: innerWidth, top: 0, bottom: innerHeight, height: innerHeight } : zona.getBoundingClientRect();
-  const lista = candidatos(document.fullscreenElement ? zona : undefined).filter(c => contiene(zona, c.e));
-  const nombre = c => `${c.e.className} ${c.e.getAttribute('aria-label') || ''} ${c.e.title || ''} ${c.e.dataset.uia || ''}`;
-  const c = tecla === 'ArrowUp' ? lista.sort((a, b) => a.r.top - b.r.top)[0] :
-    !document.fullscreenElement && lista.find(c => /full.?screen|pantalla completa/i.test(nombre(c))) ||
-    lista.find(c => /play|pause|pausa|reproducir/i.test(nombre(c)) && c.r.top > z.top + z.height / 2) ||
-    lista.sort((a, b) => b.r.bottom - a.r.bottom)[0];
-  if (c) return elegir(c.e, false);
-  lugar = { left: z.left, right: z.right, top: z.top, bottom: z.bottom };
-  if (!document.fullscreenElement) mover(tecla);
+// Al abrir una pantalla: la tarjeta de donde se vino, o lo más usual ahí
+const lejos = (a, b) => Math.abs(a.left - b.left) + Math.abs(a.top - b.top);
+function primero(lista = candidatos(), soloSeguro = false) {
+  const vino = !tocado && dejado.get(location.href);
+  const vuelta = vino && (lista.find(c => c.e === vino.e) ||
+    lista.filter(c => vino.href && c.e.href === vino.href).sort((a, b) => lejos(a.r, vino.r) - lejos(b.r, vino.r))[0]); // puede estar repetida en otra fila
+  if (vino && !vuelta && Date.now() - buscando < 2500) return false; // la página todavía se está acomodando
+  const [e, seguro] = vuelta ? [vuelta.e, true] : masUsual(lista);
+  if (!e || soloSeguro && !seguro) return false;
+  provisional = !seguro;
+  if (e !== actual) elegir(e, !!vuelta || caja(e).top > innerHeight * 0.95);
+  return true;
 }
 
 // ---- Teclas ----
@@ -491,27 +587,10 @@ function tecla(e) {
   if (esCampo(foco)) return; // al escribir, todo funciona como siempre
   usado = Date.now();
   tocado = true;
-  const video = enVideo();
   const tomar = () => { e.preventDefault(); e.stopImmediatePropagation(); };
-  if (flecha && video) {
-    if (flecha[0]) { // adelantar o retroceder: lo hace el propio reproductor
-      if (!contiene(reproductor(), foco)) document.querySelector('#movie_player')?.focus({ preventScroll: true });
-      despertar(reproductor());
-      return;
-    }
-    tomar();
-    controles(e.key);
-    return;
-  }
-  if (flecha) { tomar(); mover(e.key); return; }
+  if (teclaEnVideo(e, flecha, tomar)) return;
+  if (flecha) { oprimido = null; tomar(); mover(e.key); return; }
   if (e.repeat) return tomar();
-  if (video) {
-    tomar();
-    const v = videoALaVista();
-    if (v.paused) v.play(); else v.pause();
-    despertar(reproductor());
-    return;
-  }
   if (!actual?.isConnected) { tomar(); primero(); return; }
   if (esCampo(actual)) {
     tomar();
@@ -520,11 +599,17 @@ function tecla(e) {
     chrome.runtime.sendMessage({ campo: true });
     return;
   }
-  if (actual.href) dejado.set(location.href, actual.href);
+  dejado.set(location.href, { e: actual, href: actual.href, r: caja(actual) });
+  oprimido = { e: actual, cuando: Date.now() };
   // Un botón o enlace enfocado ya responde a Enter por su cuenta
   if (foco === actual && actual.matches('a[href],button,summary')) { e.stopImmediatePropagation(); return; }
   tomar();
-  actual.click();
+  if (actual.localName === 'select') { // su lista la maneja Chromium: flechas y OK
+    actual.focus({ preventScroll: true });
+    try { actual.showPicker(); } catch { /* sin opciones */ }
+    return;
+  }
+  loQueSeOprime(actual).click();
 }
 addEventListener('keydown', tecla, true);
 
@@ -533,10 +618,17 @@ function empezar() {
   tocado = false;
   soltarFoco();
   ultimo = null;
+  regreso = null;
+  saltando = null;
+  abierta = null;
+  provisional = false;
+  oprimido = null;
+  habiaVideo = false;
+  menuVideo = [];
   actual = null;
   lugar = null;
   quitar(marco);
-  buscando = Date.now() + 15000;
+  buscando = Date.now();
 }
 
 function dejarCampo() {
@@ -545,6 +637,52 @@ function dejarCampo() {
   foco.blur();
   if (app && !enVideo()) elegir(foco, false);
   return true;
+}
+
+let oprimido = null;    // lo último que se eligió con OK, mientras no se use otra flecha
+let habiaVideo = false; // para notar cuándo empieza y cuándo se cierra un video en la misma dirección
+let saltando = null; // { boton, antes }: el «Omitir» que está a la vista y lo que estaba elegido
+let abierta = null;  // { ventana, antes }: la ventana emergente y lo que estaba elegido
+
+// Al terminar un anuncio o cerrarse una ventana, el recuadro regresa a donde estaba
+function regresar(antes) {
+  if (antes?.isConnected && caja(antes).width) return elegir(antes, false);
+  soltarFoco();
+  actual = null;
+  quitar(marco);
+}
+
+function atender(zona) {
+  const boton = zona && botonSaltar(zona);
+  if (boton && boton !== saltando?.boton) { // apareció: una sola vez, aunque ya se haya usado el control
+    saltando = { boton, antes: saltando ? saltando.antes : actual };
+    elegir(boton, false);
+    return true;
+  }
+  if (saltando && !boton) {
+    const { boton: viejo, antes } = saltando;
+    saltando = null;
+    if (!actual || actual === viejo) { regresar(antes); return true; }
+  }
+  const cerrando = !tocado && dejado.has(location.href) && Date.now() - buscando < 1500; // al regresar, la ficha tarda en irse
+  const v = !menuVideo.length && !ocupado && !cerrando && ventana();
+  if (v && v !== abierta?.ventana) {
+    const e = masUsual(candidatos())[0];
+    if (!e) return false; // aún se está dibujando
+    abierta = { ventana: v, antes: abierta ? abierta.antes : actual, cuando: Date.now() };
+    if (!contiene(v, actual)) elegir(e, false);
+    return true;
+  }
+  if (v && usado < abierta.cuando && Date.now() - abierta.cuando < 10000 && actual && !esVer(actual)) {
+    const e = masUsual(candidatos())[0]; // la ficha terminó de cargar y ya tiene su «Reproducir»
+    if (e && e !== actual && esVer(e)) { elegir(e, false); return true; }
+  }
+  if (abierta && !v) {
+    const { ventana: vieja, antes } = abierta;
+    abierta = null;
+    if (!actual?.isConnected || contiene(vieja, actual) || !caja(actual).width) { regresar(antes); if (!actual) lugar = null; return true; }
+  }
+  return false;
 }
 
 function revisar() {
@@ -557,19 +695,35 @@ function revisar() {
       empezar();
     }
   }
+  if (principal) llenar();
   if (actual) dibujar();
   const zona = reproductor();
-  if (zona) {
+  if (zona && !habiaVideo) {
+    // Empezó un video encima de la página, sin cambiar de dirección, como en Apple TV
+    if (actual && !contiene(zona, actual)) { soltarFoco(); actual = null; quitar(marco); }
+    oprimido = null;
+    abierta = null; // la ventana que se abrió era el propio reproductor, antes de cargar
+  } else if (!zona && habiaVideo && !actual) {
+    tocado = false; // se cerró: el recuadro regresa a la tarjeta de donde se abrió
+    buscando = Date.now();
+  } else if (oprimido && !zona && !actual && Date.now() - oprimido.cuando < 15000 && (!oprimido.e.isConnected || !caja(oprimido.e).width)) {
+    empezar(); // con OK cambió toda la pantalla sin cambiar de dirección, como al elegir perfil en Netflix
+  }
+  habiaVideo = !!zona;
+  if (principal && !esCampo(enfocado()) && atender(zona)) return;
+  if (zona && !ventana()) {
     if (actual && !tocado && !contiene(zona, actual)) { soltarFoco(); actual = null; quitar(marco); } // empezó el video de la página recién abierta
-    const saltar = botonSaltar(zona);
-    if (saltar && actual !== saltar && Date.now() - usado > 1500) return elegir(saltar, false);
-    if (actual && contiene(zona, actual) && actual !== saltar) {
-      if (Date.now() - usado > 6000) { soltarFoco(); actual.blur(); actual = null; quitar(marco); } else despertar(zona);
-    }
+    cuidarVideo(zona);
     if (!actual) buscando = 0;
-  } else if (!actual && !lugar && Date.now() < buscando && !esCampo(enfocado()) && document.readyState !== 'loading' &&
-    !(buscando - Date.now() > 7000 && [...document.querySelectorAll('video')].some(v => grande(v.getBoundingClientRect())))) {
-    if (principal && primero(undefined, buscando - Date.now() > 9000)) buscando = 0;
+    return;
+  }
+  // Página recién abierta: se espera un poco lo más usual, y si llega tarde se cambia mientras no se use el control
+  const pasado = Date.now() - buscando;
+  // Lo elegido antes de que la página tomara forma puede haber quedado en un botón cualquiera
+  const flojo = provisional || actual && !abierta && !esVer(actual) && caja(actual).height < innerHeight * 0.1;
+  if (principal && !tocado && pasado < 30000 && (!actual || flojo) && !esCampo(enfocado()) && document.readyState !== 'loading' &&
+    !(pasado < 8000 && !dejado.has(location.href) && [...document.querySelectorAll('video')].some(v => grande(v.getBoundingClientRect())) && !esFicha())) {
+    primero(undefined, pasado < 4000 || !!actual);
   }
 }
 

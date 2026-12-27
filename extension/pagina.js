@@ -46,10 +46,24 @@ addEventListener('mousemove', moverse, { capture: true, passive: true });
 addEventListener('mousedown', moverse, { capture: true, passive: true });
 if (principal) document.addEventListener('fullscreenchange', () => { if (capa.matches(':popover-open')) ocultar(); });
 
+// Hay reproductores, como el de Apple TV, dentro de componentes: ahí se busca de vez en cuando
+let hondos = [], buscados = 0;
+function videos() {
+  const lista = [...document.querySelectorAll('video')];
+  if (app && performance.now() - buscados > 1500) {
+    buscados = performance.now();
+    hondos = [...raices(document)].filter(r => r !== document).flatMap(r => [...r.querySelectorAll('video')]);
+  }
+  return lista.concat(hondos.filter(v => v.isConnected));
+}
+
 function videoALaVista() {
-  return [...document.querySelectorAll('video')].find(v => {
+  if (SITIO.video && !SITIO.video.test(location.pathname)) return undefined; // solo son avances
+  return videos().find(v => {
     const r = v.getBoundingClientRect();
-    return v.readyState > 1 && r.width * r.height > innerWidth * innerHeight * 0.4;
+    // Mientras carga, al adelantar, sigue siendo el mismo video. Un avance sin sonido detrás de una portada no es un reproductor
+    if (v.muted && !document.fullscreenElement && !/\/(watch|play|player|video)\b/.test(location.pathname)) return false;
+    return (v.readyState > 1 || v.currentTime > 0 || v.seeking) && r.width * r.height > innerWidth * innerHeight * 0.4;
   });
 }
 
@@ -63,6 +77,8 @@ chrome.runtime.onMessage.addListener((m, _, responder) => {
     if (!video) return;
     if (video.paused) video.play(); else video.pause();
     responder(true);
+  } else if (m === 'atrasVideo') {
+    if (app && atrasEnVideo()) responder(true);
   } else if (m.modo) {
     ponerModo(m.modo === 'app', m.avisar);
   } else if (m.baja) {
@@ -71,6 +87,9 @@ chrome.runtime.onMessage.addListener((m, _, responder) => {
   } else if (m === 'dejarCampo') {
     dejarCampo();
   } else if (m === 'atras' && app && dejarCampo()) {
+    responder({ completa: true });
+  } else if (m === 'atras' && document.querySelector('select:open')) {
+    document.querySelector('select:open').blur(); // Return cierra la lista
     responder({ completa: true });
   } else if (m === 'atras' && document.fullscreenElement) {
     document.exitFullscreen();

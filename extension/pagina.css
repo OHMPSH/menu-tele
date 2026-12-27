@@ -9,6 +9,11 @@
   display: block !important; box-sizing: border-box !important; border: 1.5px solid rgb(255 255 255 / .78) !important;
   box-shadow: 0 0 0 1px rgb(0 0 0 / .4), inset 0 0 0 1px rgb(0 0 0 / .25), 0 6px 18px rgb(0 0 0 / .45) !important;
 }
+[data-tele-llena] {
+  position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important;
+  min-height: 0 !important; aspect-ratio: auto !important; margin: 0 !important; padding: 0 !important; z-index: 2147483000 !important; background: #000 !important;
+}
+html:has([data-tele-llena]) { overflow: hidden !important; }
 [data-tele-foco] { outline: none !important; box-shadow: none !important; }
 [data-tele-foco=crece] { scale: 1.03 !important; transition: scale .18s cubic-bezier(.2, .7, .2, 1) !important; }
 @media (prefers-reduced-motion: reduce) { [data-tele-foco=crece] { transition: none !important; } }

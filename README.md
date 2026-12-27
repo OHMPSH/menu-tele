@@ -10,7 +10,7 @@ Todo está hecho con Python y una extensión local de Chromium. No abre puertos 
 - Las flechas del control saltan entre los botones y miniaturas del menú y de los servicios, y OK abre lo elegido.
 - Donde las flechas no alcancen, el rojo o el amarillo cambian a un puntero. Cada servicio recuerda el modo que usaste.
 - Return va un paso atrás, Exit o el botón azul vuelven al menú y el verde abre el teclado en pantalla.
-- Play, pausa, adelantar y retroceder controlan el video.
+- Play, pausa, adelantar y retroceder controlan el video. Las flechas también adelantan o retroceden 10 segundos y abren los controles, el audio y los subtítulos.
 - Se cierra sola tras 30 minutos sin video, música ni uso, y una tecla del control la vuelve a abrir si la tele sigue en esa entrada.
 - Tus sesiones se guardan solo en tu equipo, en la carpeta `perfil`, que Git ignora. **No la compartas ni la subas.**
 
@@ -45,6 +45,8 @@ Si tienes otra pantalla conectada, escribe su nombre en `ignorar`, dentro de `vi
 ```bash
 python3 vigilante.py diagnostico 2
 ```
+
+Si al encender la tele en la Raspberry las flechas no responden hasta cambiar de canal, pon `contestar_al_encender = si` en `vigilante.conf`. Después, enciende la tele en un canal y comprueba que se quede ahí; si se cambia sola a la Raspberry, regrésalo a `no`.
 
 ## Logos
 

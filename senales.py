@@ -102,9 +102,13 @@ class Cec:
             self._registrar(0)
             self._registrar(1)
             self.fisica = self._direccion()
+            self.logica = self._logica()
         except OSError:
             os.close(fd)
             raise
+
+    def enviado(self, mensaje):
+        """El vigilante lo cambia para anotar lo que se manda."""
 
     def _registrar(self, cuantos):
         datos = struct.pack("4sHBBII15s4s4s4s48sx", b"", 0, 5, cuantos, 0xFFFFFFFF, 0, b"Raspberry",
@@ -115,6 +119,12 @@ class Cec:
         datos = bytearray(2)
         fcntl.ioctl(self.fd, _DIRECCION, datos)
         return struct.unpack("H", datos)[0]
+
+    def _logica(self):
+        """La dirección que la Raspberry tomó en la línea CEC; None si todavía no tiene."""
+        propia = bytearray(92)
+        fcntl.ioctl(self.fd, _LEER_REGISTRO, propia)
+        return None if propia[0] >= 15 else propia[0]
 
     def leer(self):
         """Lista de mensajes pendientes, en bytes. Actualiza la dirección física si cambió."""
@@ -133,7 +143,7 @@ class Cec:
                     if len(mensaje) > 1:
                         mensajes.append(mensaje)
                         self._contestar(mensaje)
-        self.fisica = self._direccion()
+        self.fisica, self.logica = self._direccion(), self._logica()
         return mensajes
 
     def _contestar(self, mensaje):
@@ -161,12 +171,20 @@ class Cec:
         if self.fisica != SIN_DIRECCION:
             self._enviar(b"\x4f\x82" + self.fisica.to_bytes(2, "big"))
 
+    def activar_control(self):
+        """Le dice a la tele que hay un menú abierto que usa su control. Va solo para ella y no toca su entrada."""
+        self._enviar(b"\x40\x8e\x00")
+
+    def preguntar_energia(self):
+        """Le pregunta a la tele si está encendida. No la enciende ni cambia su entrada."""
+        self._enviar(b"\x40\x8f")
+
     def _enviar(self, respuesta):
-        propia = bytearray(92)
-        fcntl.ioctl(self.fd, _LEER_REGISTRO, propia)
-        if propia[0] == 0xFF:
+        logica = self._logica()
+        if logica is None:
             return
-        respuesta = bytes((propia[0] << 4 | respuesta[0] & 15,)) + respuesta[1:]
+        respuesta = bytes((logica << 4 | respuesta[0] & 15,)) + respuesta[1:]
+        self.enviado(respuesta)
         datos = struct.pack("QQIIII16s8x", 0, 0, len(respuesta), 0, 0, 0, respuesta)
         try:
             fcntl.ioctl(self.fd, _TRANSMITIR, bytearray(datos))
@@ -189,7 +207,11 @@ def interpretar(mensaje, propia):
     lugar = {0x80: 2, 0x81: 0, 0x82: 0, 0x86: 0}.get(codigo)
     if lugar is None or len(datos) < lugar + 2 or propia == SIN_DIRECCION:
         return None
-    return int.from_bytes(datos[lugar:lugar + 2], "big") == propia
+    elegida = int.from_bytes(datos[lugar:lugar + 2], "big") == propia
+    # «Fuente activa» con nuestra dirección es la propia Raspberry; solo la tele o un amplificador saben qué se eligió
+    if elegida and (codigo == 0x82 or mensaje[0] >> 4 not in (0, 5)):
+        return None
+    return elegida
 
 
 def es_salida(mensaje, propia):

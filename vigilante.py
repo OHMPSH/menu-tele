@@ -5,6 +5,7 @@
   kill -USR2 (al servicio)          anota 15 minutos las teclas del control en teclas.log
   vigilante.py diagnostico [min]    solo anota eventos con su hora; no abre ni cierra nada
 """
+import json
 import os
 import select
 import signal
@@ -19,8 +20,8 @@ import senales
 
 BASE = os.path.dirname(os.path.realpath(__file__))
 PERFIL = BASE + "/perfil"
-VALORES = {"salida": "auto", "ignorar": "", "senal": "ambas", "abrir": "5", "cerrar": "30",
-           "al_encender": "12", "sin_uso": "30", "control": "si", "puntero": "3"}
+VALORES = {"salida": "auto", "ignorar": "", "senal": "ambas", "abrir": "2", "cerrar": "30",
+           "al_encender": "5", "sin_uso": "30", "control": "si", "contestar_al_encender": "no", "puntero": "3"}
 
 
 def leer_config(ruta=BASE + "/vigilante.conf"):
@@ -45,6 +46,8 @@ def leer_config(ruta=BASE + "/vigilante.conf"):
         raise SystemExit("vigilante.conf: «senal» debe ser cec, hdmi o ambas.")
     if valores["control"] not in ("si", "no", "anotar"):
         raise SystemExit("vigilante.conf: «control» debe ser si, no o anotar.")
+    if valores["contestar_al_encender"] not in ("si", "no"):
+        raise SystemExit("vigilante.conf: «contestar_al_encender» debe ser si o no.")
     valores["ignorar"] = [n.strip() for n in valores["ignorar"].split(",") if n.strip()]
     return valores
 
@@ -67,6 +70,7 @@ def tomar_escritorio():
             os.environ.setdefault(clave, valor)
 
 
+GUARDA = 5  # segundos: lo que llega en la ráfaga del apagado no abre Tele ni cancela su cierre
 APAGAR = (0x40, 0x6B, 0x6C)  # teclas de encendido: no abren Tele
 
 
@@ -78,7 +82,10 @@ class Control:
         self.elegida = False
         self.pendiente = None  # (hora, "abrir" o "cerrar")
         self.encendida = None  # cuándo volvió la conexión HDMI
+        self.anunciada = None    # cuándo dijo la tele que eligió la Raspberry
+        self.apagada = None      # cuándo dijo que se apagaba
         self.corte = False       # la conexión se perdió con la Raspberry a la vista
+        self.sabe = False        # si la tele ya dijo algo desde que arrancó el vigilante
         self.despertable = False  # una tecla del control la abre: se durmió por falta de uso o acaba de arrancar el equipo
 
     def encendio(self):
@@ -87,9 +94,39 @@ class Control:
     def recien_encendida(self):
         return self.encendida is not None and self.reloj() - self.encendida < 30
 
+    def apago(self):
+        self.apagada = self.reloj()
+
+    def puede_contestar(self, pregunta=False):
+        """pregunta: la tele acaba de preguntar «¿quién está en pantalla?». Contestar estando en un canal podría cambiarle la entrada a la tele: recién encendida, o si hubo
+        un aviso dudoso y no ha vuelto a elegir la Raspberry, no se contesta. Con contestar_al_encender = si,
+        recién encendida sí se contesta su pregunta, si en ese encendido ya anunció la Raspberry."""
+        if not self.elegida or self.anunciada is None:
+            return False
+        if self.recien_encendida():
+            return pregunta and self.config.get("contestar_al_encender") == "si" and self.anunciada >= self.encendida
+        return True
+
     def senal(self, elegida, motivo, firme=False):
         """firme: la tele dejó la Raspberry o se apagó sin duda; cierra también lo que se abrió a mano."""
-        if not elegida:
+        if elegida and self.apagada is not None and self.reloj() - self.apagada < GUARDA:
+            anotar(f"{motivo}: llegó al apagarse la tele, no cuenta")
+            return
+        self.sabe = True
+        # Recién encendida en HDMI, la tele manda «fuente activa 0.0.0.0» unos segundos después de anunciar la Raspberry,
+        # aunque siga ahí. Si de verdad se va a un canal, además manda un cambio de ruta, que es firme.
+        if not elegida and not firme and self.elegida and self.recien_encendida():
+            self.anunciada = None
+            # Sin «CEC 0->» en el texto: el monitoreo tomaría esta línea como que la tele está en otra entrada
+            anotar(f"Aviso dudoso al encender, no cancela: {motivo.removeprefix('CEC 0->f ')}")
+            return
+        if elegida:
+            if self.apagada is not None:  # se apagó y volvió sin que se cortara el HDMI
+                if self.encendida is None or self.encendida < self.apagada:
+                    self.encendio()
+                self.apagada = None
+            self.anunciada = self.reloj()
+        else:
             self.corte = False
         if elegida == self.elegida and not (firme and self.pendiente is None and self.tele.abierta()):
             return  # avisos repetidos: no reabren lo que se cerró con «Salir»
@@ -99,10 +136,7 @@ class Control:
         abierta = self.tele.abierta()
         self.pendiente = None
         espera = self.config[accion]
-        if abierta and not elegida and not firme and self.recien_encendida():
-            anotar(f"{motivo}: aviso dudoso al encender, Tele sigue abierta")
-            return
-        # Recién encendida, la tele anuncia su última entrada y segundos después puede desmentirla
+        # Recién encendida, da tiempo a que la tele avise si en realidad va a un canal
         if elegida and self.recien_encendida():
             espera = max(espera, self.config["al_encender"])
         if abierta != elegida:
@@ -128,6 +162,13 @@ class Control:
             self.pendiente = (self.reloj(), "abrir")
             anotar("Tecla del control: abrir Tele")
 
+    def estado(self):
+        """Lo que se sabe de la tele, para el monitoreo. None = no se sabe."""
+        prendida = self.apagada is None or self.encendida is not None and self.encendida > self.apagada
+        return {"encendida": prendida if self.sabe or self.elegida else None,
+                "en_la_raspberry": self.elegida if self.sabe or self.elegida else None,
+                "cierre_pendiente": self.pendiente is not None and self.pendiente[1] == "cerrar"}
+
     def falta(self):
         return None if self.pendiente is None else max(0, self.pendiente[0] - self.reloj())
 
@@ -139,6 +180,57 @@ class Control:
             anotar(f"{accion} Tele")
             getattr(self.tele, accion)()
             return accion == "abrir"
+
+
+class Estado:
+    """Deja en memoria, para el monitoreo, lo último que se sabe de la tele. Solo escribe cuando cambia."""
+
+    def __init__(self, ruta):
+        self.ruta, self.antes = ruta, None
+
+    def anotar(self, estado):
+        if estado == self.antes:
+            return
+        self.antes = estado
+        try:
+            with open(self.ruta + ".nuevo", "w", encoding="utf-8") as archivo:
+                json.dump({"version": 1, "desde": int(time.time()), **estado}, archivo)
+            os.replace(self.ruta + ".nuevo", self.ruta)
+        except OSError:
+            pass  # sin él, Tele sigue funcionando
+
+
+class Registro:
+    """Anota en encendidos.log los avisos entre la tele y la Raspberry durante 3 minutos después de cada encendido.
+
+    De las teclas del control solo anota que llegó la primera, no cuál fue."""
+
+    def __init__(self, ruta, reloj=time.monotonic, dura=180):
+        self.ruta, self.reloj, self.dura = ruta, reloj, dura
+        self.hasta, self.tecla = None, False
+
+    def empezar(self):
+        if self.hasta is None or self.reloj() > self.hasta:
+            self.escribir("--- la tele se encendió " + time.strftime("%Y-%m-%d"))
+        self.hasta, self.tecla = self.reloj() + self.dura, False
+
+    def mensaje(self, mensaje):
+        if self.hasta is None or self.reloj() > self.hasta or len(mensaje) < 2:
+            return
+        if mensaje[1] in (0x44, 0x45, 0x8A, 0x8B):
+            if not self.tecla:
+                self.tecla = True
+                self.escribir("llegó la primera tecla del control")
+            return
+        self.escribir(senales.describir(mensaje))
+
+    def escribir(self, texto):
+        try:
+            grande = os.path.exists(self.ruta) and os.path.getsize(self.ruta) > 200_000
+            with open(self.ruta, "w" if grande else "a", encoding="utf-8") as archivo:
+                archivo.write(f"{time.strftime('%H:%M:%S')}  {texto}\n")
+        except OSError:
+            pass  # sin espacio en disco, Tele sigue funcionando
 
 
 class Reposo:
@@ -173,6 +265,47 @@ class Reposo:
             self.tele.cerrar()
             return True
         return False
+
+
+class Latido:
+    """Segunda protección: con Tele abierta, pregunta cada pocos minutos si la tele sigue encendida."""
+
+    def __init__(self, tele, apagada, reloj=time.monotonic, cada=180):
+        self.tele, self.apagada, self.reloj, self.cada = tele, apagada, reloj, cada
+        self.proxima = None
+        self.empezar(None)
+
+    def empezar(self, en=0):
+        self.proxima = None if en is None else self.reloj() + (en or self.cada)
+        self.preguntas = self.esperas = 0  # sin contestar, y contestadas «en espera»
+        self.contesta = False              # si esta tele sabe contestar: el silencio solo cuenta entonces
+
+    def pronto(self):
+        self.proxima = self.reloj() + 3
+
+    def falta(self):
+        return None if self.proxima is None else max(0, self.proxima - self.reloj())
+
+    def vencer(self, preguntar):
+        if self.proxima is None or self.falta() > 0:
+            return
+        if not self.tele.abierta():
+            self.proxima = None
+            return
+        if self.contesta and self.preguntas >= 3:
+            self.preguntas = 0
+            self.apagada("La tele dejó de contestar")
+        self.preguntas += 1
+        self.proxima = self.reloj() + self.cada
+        preguntar()
+
+    def respuesta(self, estado):
+        self.contesta, self.preguntas = True, 0
+        self.esperas = self.esperas + 1 if estado == 1 else 0
+        if self.esperas == 1:
+            self.pronto()  # se confirma antes de cerrar
+        elif self.esperas > 1:
+            self.apagada("La tele está en espera")
 
 
 class Quietud(apuntar.Wayland):
@@ -212,6 +345,7 @@ class Tele:
         self.config = config
         self.salida = None
         self.quietud = None
+        self.lectura, self.leido = None, 0
 
     def pid(self):
         try:
@@ -234,6 +368,17 @@ class Tele:
         # Unidad propia: sigue viva si el vigilante se reinicia, y systemd no admite otra igual
         ejecutar(["systemd-run", "--user", "--quiet", "--collect", "--unit=tele", "--property=KillMode=mixed",
                   sys.executable, BASE + "/tele.py"])
+
+    def calentar(self):
+        """Lee Chromium del disco antes de necesitarlo: tras reiniciar, la primera apertura es más rápida.
+
+        Queda en la caché del sistema, que se libera sola si otro programa pide memoria."""
+        if self.lectura and (self.lectura.poll() is None or time.monotonic() - self.leido < 3600):
+            return
+        archivos = [a for a in ("/usr/lib/chromium/" + n for n in ("chromium", "resources.pak", "icudtl.dat", "v8_context_snapshot.bin")) if os.path.isfile(a)]
+        if archivos:
+            self.leido = time.monotonic()
+            self.lectura = subprocess.Popen(["nice", "-n", "10", "cat", *archivos], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def cerrar(self):
         self.dejar_quietud()
@@ -380,12 +525,22 @@ def vigilar():
     usa_hdmi, usa_cec = config["senal"] != "cec", config["senal"] != "hdmi"
 
     reposo = Reposo(config["sin_uso"], tele)
+    latido = Latido(tele, lambda motivo: control.senal(False, motivo, firme=True))
+    registro = Registro(BASE + "/encendidos.log")
+    usa_control = config["control"] != "no"
     conectada = [False]
     remoto = mando.Mando(tele, PERFIL + "/en_servicio", PERFIL + "/puntero", config["puntero"])
     anota_hasta = 0
 
     def atender(cec, mensaje):
         codigo = mensaje[1]
+        if mensaje[0] >> 4 == cec.logica:
+            return  # lo mandó la propia Raspberry
+        antes = control.encendida
+        registro.mensaje(mensaje)
+        if codigo == 0x90 and mensaje[0] >> 4 == 0 and len(mensaje) > 2:
+            latido.respuesta(mensaje[2])
+            return
         if codigo in (0x44, 0x8A) and len(mensaje) > 2:
             if time.monotonic() < anota_hasta:
                 anotar_tecla(mensaje[2])
@@ -402,18 +557,30 @@ def vigilar():
             remoto.soltar()
             return
         elegida = senales.interpretar(mensaje, cec.fisica)
+        if codigo == 0x36:
+            control.apago()
         if elegida is not None:
             control.senal(elegida, "CEC " + senales.describir(mensaje),
                           firme=not elegida and senales.es_salida(mensaje, cec.fisica))
-        # Recién encendida, la tele aún puede estar en otra entrada: ahí no se contesta
-        if (config["control"] != "no" and (elegida or codigo == 0x85) and control.elegida
-                and not control.recien_encendida()):
+        if control.encendida != antes:  # se apagó y volvió sin cortar el HDMI
+            registro.empezar()
+            registro.mensaje(mensaje)
+        if elegida is False and control.elegida and usa_control:  # aviso dudoso al encender
+            cec.activar_control()
+        if elegida and control.elegida:
+            if tele.abierta():
+                latido.pronto()
+            else:
+                tele.calentar()
+        if usa_control and (codigo == 0x85 or elegida) and control.puede_contestar(codigo == 0x85):
             cec.confirmar()
 
     def revisar(inicio=False):
         salida = buscar_tele(config, senales.salidas())
         if salida and not conectada[0] and not inicio:
             control.encendio()
+            registro.empezar()
+            tele.calentar()
         if not usa_hdmi and not inicio and conectada[0] != (salida is not None):
             control.conexion(salida is not None)
         conectada[0] = salida is not None
@@ -423,6 +590,8 @@ def vigilar():
                 escucha.soltar_cec(fd)
         if salida and usa_cec:
             escucha.escuchar_cec(salida)
+            for cec in escucha.cec.values():
+                cec.enviado = registro.mensaje
         # Al arrancar con la tele ya conectada, solo cuenta si HDMI es la única señal:
         # si no, la tele podría estar en otra entrada.
         if usa_hdmi and not (inicio and usa_cec):
@@ -432,12 +601,16 @@ def vigilar():
     revisar(inicio=True)
     control.elegida = tele.abierta()  # si se reinició con Tele a la vista, la tele ya la había elegido
     if control.elegida:
+        control.anunciada = control.reloj()
         reposo.usar()
+        latido.empezar()
     # Recién encendida la Raspberry no se sabe qué entrada muestra la tele: no se abre hasta que avise o llegue una tecla
     control.despertable = not control.elegida and time.monotonic() < 600
+    estado = Estado(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}") + "/tele-estado.json")
     try:
         while not escucha.signos & {signal.SIGTERM, signal.SIGINT}:
-            hdmi, mensajes = escucha.esperar(min((f for f in (control.falta(), remoto.falta(), reposo.falta()) if f is not None), default=None))
+            estado.anotar(control.estado())
+            hdmi, mensajes = escucha.esperar(min((f for f in (control.falta(), remoto.falta(), reposo.falta(), latido.falta()) if f is not None), default=None))
             if hdmi:
                 revisar()
             for cec, mensaje in mensajes:
@@ -449,7 +622,12 @@ def vigilar():
                 anotar("Anota las teclas del control durante 15 minutos")
             if control.vencer():
                 reposo.usar()
+                latido.empezar()
+                if usa_control:
+                    for cec in escucha.cec.values():
+                        cec.activar_control()
                 remoto.apagar()  # al abrir se movió el puntero: la primera tecla lo vuelve a apartar
+            latido.vencer(lambda: [c.preguntar_energia() for c in escucha.cec.values()])
             if reposo.vencer():
                 remoto.apagar()
                 control.despertable = control.elegida
